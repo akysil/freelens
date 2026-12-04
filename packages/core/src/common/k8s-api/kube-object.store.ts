@@ -33,6 +33,9 @@ import type { WatchReconnect } from "./watch-reconnect";
 
 export type OnLoadFailure = (error: unknown) => void;
 
+// A successful LIST response that holds no list, such as an empty body.
+class NoListInResponseError extends Error {}
+
 export interface KubeObjectStoreLoadingParams {
   namespaces: string[];
   reqInit?: RequestInit;
@@ -244,6 +247,18 @@ export class KubeObjectStore<
     }
   }
 
+  // `KubeApi.list` resolves with null for a successful response that holds no
+  // list, such as an empty body. That is a failed load, not an empty list.
+  private async listItems(options: { namespace?: string; reqInit?: RequestInit }): Promise<K[]> {
+    const items = await this.api.list(options, this.query);
+
+    if (!items) {
+      throw new NoListInResponseError(`The response to the list request of ${this.api.apiBase} holds no list`);
+    }
+
+    return items;
+  }
+
   protected async loadItems({ namespaces, reqInit, onLoadFailure }: KubeObjectStoreLoadingParams): Promise<K[]> {
     const isLoadingAll = this.dependencies.context.isLoadingAll(namespaces);
 
@@ -252,11 +267,11 @@ export class KubeObjectStore<
         this.loadedNamespaces.set([]);
       }
 
-      const res = this.api.list({ reqInit }, this.query);
+      const res = this.listItems({ reqInit });
 
       if (onLoadFailure) {
         try {
-          return (await res) ?? [];
+          return await res;
         } catch (error) {
           // An aborted request (e.g. the view unmounted before the list
           // arrived) is not a real failure -- let it propagate so the
@@ -278,20 +293,18 @@ export class KubeObjectStore<
         }
       }
 
-      return (await res) ?? [];
+      return await res;
     }
 
     this.loadedNamespaces.set(namespaces);
 
-    const results = await Promise.allSettled(
-      namespaces.map((namespace) => this.api.list({ namespace, reqInit }, this.query)),
-    );
+    const results = await Promise.allSettled(namespaces.map((namespace) => this.listItems({ namespace, reqInit })));
     const res: K[] = [];
 
     for (const result of results) {
       switch (result.status) {
         case "fulfilled":
-          res.push(...(result.value ?? []));
+          res.push(...result.value);
           break;
 
         case "rejected":
@@ -327,13 +340,27 @@ export class KubeObjectStore<
     namespaces ??= this.dependencies.context.contextNamespaces;
     this.isLoading = true;
 
+    // A response that holds no list is reported through `onLoadFailure` like
+    // any failed request, and it also marks the load as failed: otherwise the
+    // view would take the missing list for a real, empty result.
+    let receivedNoList = false;
+    const reportLoadFailure: OnLoadFailure | undefined =
+      onLoadFailure &&
+      ((error) => {
+        if (error instanceof Error && error.cause instanceof NoListInResponseError) {
+          receivedNoList = true;
+        }
+
+        onLoadFailure(error);
+      });
+
     try {
-      const items = await this.loadItems({ namespaces, reqInit, onLoadFailure });
+      const items = await this.loadItems({ namespaces, reqInit, onLoadFailure: reportLoadFailure });
 
       this.mergeItems(items, { merge, namespaces });
 
       this.isLoaded = true;
-      this.failedLoading = false;
+      this.failedLoading = receivedNoList;
 
       return items;
     } catch (error) {

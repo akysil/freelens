@@ -4,13 +4,15 @@
  * Licensed under MIT License. See LICENSE in root directory for more information.
  */
 
+import { KubeJsonApi, PodApi } from "@freelensapp/kube-api";
 import { KubeObject } from "@freelensapp/kube-object";
 import { noop, WrappedAbortController } from "@freelensapp/utilities";
 import { observe } from "mobx";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createMockResponseFromString } from "../../../test-utils/mock-responses";
 import { KubeObjectStore } from "../kube-object.store";
 
-import type { FetchRequestInit as RequestInit } from "@freelensapp/json-api";
+import type { Fetch, FetchRequestInit as RequestInit } from "@freelensapp/json-api";
 import type { KubeApi, KubeApiWatchOptions } from "@freelensapp/kube-api";
 import type { KubeJsonApiDataFor } from "@freelensapp/kube-object";
 
@@ -484,6 +486,133 @@ describe("KubeObjectStore", () => {
 
     expect(onLoadFailure).toHaveBeenCalledTimes(1);
     expect(onLoadFailure.mock.calls[0][0].message).toContain("Failed to load");
+  });
+
+  describe("when a successful list response holds no list", () => {
+    const podList = JSON.stringify({
+      kind: "PodList",
+      apiVersion: "v1",
+      metadata: { resourceVersion: "1" },
+      items: [
+        {
+          metadata: { name: "some-pod", namespace: "ok", uid: "some-pod-uid", resourceVersion: "1" },
+        },
+      ],
+    });
+
+    // A real PodApi over a fetch that answers each URL with the given body,
+    // or with an empty body, so that the response goes through the LIST path.
+    const createPodApi = (bodies: Partial<Record<string, string>> = {}, statusCode = 200) => {
+      const fetch = vi.fn(async (url: string) => createMockResponseFromString(url, bodies[url] ?? "", statusCode));
+      const logger = { debug: noop, error: noop, info: noop, silly: noop, warn: noop };
+      const kubeJsonApi = new KubeJsonApi(
+        { fetch: fetch as unknown as Fetch, logger },
+        { apiBase: "/api-kube", serverAddress: "http://127.0.0.1:9999" },
+      );
+
+      return new PodApi({
+        logDebug: noop,
+        logError: noop,
+        logInfo: noop,
+        logWarn: noop,
+        maybeKubeApi: kubeJsonApi,
+      });
+    };
+
+    it.each([
+      ["an empty body", ""],
+      ["an empty object", "{}"],
+      ["JSON null", "null"],
+      ["a body that is not JSON", "<html>Bad gateway</html>"],
+    ])("reports %s as a failed load of all namespaces, with onLoadFailure", async (_, body) => {
+      const onLoadFailure = vi.fn();
+      const store = new RealLoadItemsKubeObjectStore(
+        createPodApi({ "http://127.0.0.1:9999/api-kube/api/v1/pods": body }),
+      );
+
+      await store.loadAll({ onLoadFailure });
+
+      expect(onLoadFailure).toHaveBeenCalledTimes(1);
+      expect(onLoadFailure.mock.calls[0][0].message).toBe("Failed to load /api/v1/pods");
+      expect(onLoadFailure.mock.calls[0][0].cause.message).toBe(
+        "The response to the list request of /api/v1/pods holds no list",
+      );
+      expect(store.items).toHaveLength(0);
+      expect(store.failedLoading).toBe(true);
+    });
+
+    it("reports an empty body as a failed load without onLoadFailure", async () => {
+      const store = new RealLoadItemsKubeObjectStore(createPodApi());
+
+      await store.loadAll();
+
+      expect(store.failedLoading).toBe(true);
+      expect(store.isLoaded).toBe(false);
+    });
+
+    it("keeps the pods of a namespace that loaded when another namespace answers with an empty body", async () => {
+      const onLoadFailure = vi.fn();
+      const store = new RealLoadItemsKubeObjectStore(
+        createPodApi({ "http://127.0.0.1:9999/api-kube/api/v1/namespaces/ok/pods": podList }),
+        () => false,
+      );
+
+      await store.loadAll({ namespaces: ["ok", "empty"], onLoadFailure });
+
+      expect(store.items.map((pod) => pod.getName())).toEqual(["some-pod"]);
+      expect(onLoadFailure).toHaveBeenCalledTimes(1);
+      expect(onLoadFailure.mock.calls[0][0].cause.message).toBe(
+        "The response to the list request of /api/v1/pods holds no list",
+      );
+      expect(store.failedLoading).toBe(true);
+    });
+
+    it("clears the failed load once the list loads", async () => {
+      const onLoadFailure = vi.fn();
+      const bodies: Partial<Record<string, string>> = {};
+      const store = new RealLoadItemsKubeObjectStore(createPodApi(bodies));
+
+      await store.loadAll({ onLoadFailure });
+      expect(store.failedLoading).toBe(true);
+
+      bodies["http://127.0.0.1:9999/api-kube/api/v1/pods"] = podList;
+      await store.loadAll({ onLoadFailure });
+
+      expect(store.items.map((pod) => pod.getName())).toEqual(["some-pod"]);
+      expect(store.failedLoading).toBe(false);
+    });
+
+    it("leaves an empty list a successful load", async () => {
+      const onLoadFailure = vi.fn();
+      const store = new RealLoadItemsKubeObjectStore(
+        createPodApi({
+          "http://127.0.0.1:9999/api-kube/api/v1/pods": JSON.stringify({
+            kind: "PodList",
+            apiVersion: "v1",
+            metadata: { resourceVersion: "1" },
+            items: [],
+          }),
+        }),
+      );
+
+      await store.loadAll({ onLoadFailure });
+
+      expect(onLoadFailure).not.toHaveBeenCalled();
+      expect(store.isLoaded).toBe(true);
+      expect(store.failedLoading).toBe(false);
+    });
+
+    it("reports a failed request through onLoadFailure as before, without marking the load as failed", async () => {
+      const onLoadFailure = vi.fn();
+      const store = new RealLoadItemsKubeObjectStore(
+        createPodApi({ "http://127.0.0.1:9999/api-kube/api/v1/pods": "Internal Server Error" }, 500),
+      );
+
+      await store.loadAll({ onLoadFailure });
+
+      expect(onLoadFailure).toHaveBeenCalledTimes(1);
+      expect(store.failedLoading).toBe(false);
+    });
   });
 
   describe("updateFromEventsBuffer", () => {

@@ -647,10 +647,8 @@ export class KubeApi<
       return parsed;
     }
 
-    // A successful response that is not a list, such as an empty body, is a
-    // failed load: resolving with nothing would show an empty list as a result.
     if (!parsed) {
-      throw new Error(`GET multiple request to ${url} returned no list`);
+      return null;
     }
 
     throw new Error(`GET multiple request to ${url} returned not an array: ${JSON.stringify(parsed)}`);

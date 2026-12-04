@@ -1311,8 +1311,7 @@ The methods of a `KubeApi` from `K8sApi.forCluster` make their requests through
 the same client and reject with the same shapes, or with an `Error` of their
 own: when API discovery finds no version of the resource the cluster serves,
 or when a response is a list where one object was expected, or the other way
-round. `list()` also rejects when a successful response is no list at all,
-such as an empty body.
+round.
 
 **A cluster that is not connected.** The Freelens proxy does not look at the
 cluster's state. For a cluster in the catalog it starts the cluster's own proxy
