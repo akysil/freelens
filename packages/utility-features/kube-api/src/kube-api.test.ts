@@ -1305,6 +1305,33 @@ describe("KubeApi", () => {
           expect(await listRequest).toEqual([]);
         });
       });
+
+      describe.each([
+        ["an empty body", ""],
+        ["an empty object", "{}"],
+        ["a body that is not JSON", "<html>Bad gateway</html>"],
+        ["null", "null"],
+      ])("when the request resolves successfully with %s", (_, body) => {
+        let listResult: Promise<unknown>;
+
+        beforeEach(async () => {
+          listResult = listRequest.then(
+            (value) => ({ value }),
+            (error: unknown) => ({ error }),
+          );
+
+          await fetchMock.resolveSpecific(
+            ["http://127.0.0.1:9999/api-kube/api/v1/pods"],
+            createMockResponseFromString("http://127.0.0.1:9999/api-kube/api/v1/pods", body),
+          );
+        });
+
+        it("the call should reject", async () => {
+          expect(await listResult).toEqual({
+            error: new Error("GET multiple request to /api/v1/pods returned no list"),
+          });
+        });
+      });
     });
 
     describe("when listing pods with descriptor with namespace=''", () => {
