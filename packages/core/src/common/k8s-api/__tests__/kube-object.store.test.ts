@@ -516,7 +516,7 @@ describe("KubeObjectStore", () => {
         logInfo: noop,
         logWarn: noop,
         maybeKubeApi: kubeJsonApi,
-      });
+      }) as unknown as KubeApi<KubeObject>;
     };
 
     it.each([
