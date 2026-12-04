@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 
 import { Node, Pod } from "@freelensapp/kube-object";
-import { observable } from "mobx";
+import { act } from "@testing-library/react";
+import { observable, runInAction } from "mobx";
 import directoryForKubeConfigsInjectable from "../../../common/app-paths/directory-for-kube-configs/directory-for-kube-configs.injectable";
 import directoryForUserDataInjectable from "../../../common/app-paths/directory-for-user-data/directory-for-user-data.injectable";
 import { Cluster } from "../../../common/cluster/cluster";
@@ -28,6 +29,7 @@ import type { PodPhase } from "@freelensapp/kube-object";
 import type { MockInstance } from "vitest";
 
 import type { DiRender } from "../test-utils/renderFor";
+import type { PodStore } from "../workloads-pods/store";
 
 const createNode = (name: string) =>
   new Node({
@@ -56,6 +58,7 @@ const createPod = (name: string, nodeName: string, phase: PodPhase) =>
 describe("<NodesRoute />", () => {
   let render: DiRender;
   let getStatusPhase: MockInstance;
+  let podStore: PodStore;
 
   beforeEach(() => {
     // Before the pods are made: their constructor binds the methods.
@@ -92,10 +95,10 @@ describe("<NodesRoute />", () => {
     const nodeStore = di.inject(nodeStoreInjectable);
 
     nodeStore.loadKubeMetrics = async () => {};
-    nodeStore.items = observable.array([createNode("node-1")]);
+    nodeStore.items = observable.array([createNode("node-1"), createNode("node-without-pods")]);
     nodeStore.isLoaded = true;
 
-    const podStore = di.inject(podStoreInjectable);
+    podStore = di.inject(podStoreInjectable);
 
     podStore.items = observable.array([...podsOfOtherNodes, ...podsOfNode]);
     podStore.isLoaded = true;
@@ -111,9 +114,44 @@ describe("<NodesRoute />", () => {
     const result = render(<NodesRoute />);
 
     expect(result.getByText("2 / 110")).toBeInTheDocument();
+    expect(result.getByText("0 / 110")).toBeInTheDocument();
   });
 
-  it("reads only the pods of the nodes it lists", () => {
+  it("shows no pod count until the pods are loaded", () => {
+    podStore.isLoaded = false;
+
+    const result = render(<NodesRoute />);
+
+    expect(result.queryByText("2 / 110")).not.toBeInTheDocument();
+    expect(result.queryByText("0 / 110")).not.toBeInTheDocument();
+  });
+
+  it("follows the pods as they change while the list is open", () => {
+    const result = render(<NodesRoute />);
+
+    act(() =>
+      runInAction(() => {
+        podStore.items.replace(
+          podStore.items
+            .map((pod) => (pod.getName() === "running" ? createPod("running", "node-1", "Failed") : pod))
+            .concat(createPod("scheduled", "node-without-pods", "Pending")),
+        );
+      }),
+    );
+
+    expect(result.getAllByText("1 / 110")).toHaveLength(2);
+
+    act(() =>
+      runInAction(() => {
+        podStore.items.replace(podStore.items.filter((pod) => pod.getName() !== "pending"));
+      }),
+    );
+
+    expect(result.getByText("0 / 110")).toBeInTheDocument();
+    expect(result.getByText("1 / 110")).toBeInTheDocument();
+  });
+
+  it("reads the phase of no pod of a node it does not list", () => {
     render(<NodesRoute />);
 
     const podsRead = new Set(getStatusPhase.mock.contexts.map((pod) => (pod as Pod).getName()));
