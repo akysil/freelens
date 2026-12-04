@@ -23,6 +23,8 @@ import podStoreInjectable from "../workloads-pods/store.injectable";
 import { NodesRoute } from "./route";
 import nodeStoreInjectable from "./store.injectable";
 
+import type { PodPhase } from "@freelensapp/kube-object";
+
 import type { MockInstance } from "vitest";
 
 import type { DiRender } from "../test-utils/renderFor";
@@ -36,7 +38,7 @@ const createNode = (name: string) =>
     status: { allocatable: { pods: "110" } },
   });
 
-const createPod = (name: string, nodeName: string, phase: string) =>
+const createPod = (name: string, nodeName: string, phase: PodPhase) =>
   new Pod({
     apiVersion: "v1",
     kind: "Pod",
@@ -48,7 +50,7 @@ const createPod = (name: string, nodeName: string, phase: string) =>
       selfLink: `/api/v1/namespaces/default/pods/${name}`,
     },
     spec: { nodeName, containers: [] },
-    status: { phase },
+    status: { phase, conditions: [], podIP: "10.0.0.1", startTime: "2026-01-01T00:00:00Z" },
   });
 
 describe("<NodesRoute />", () => {
